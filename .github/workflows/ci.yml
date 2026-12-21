@@ -25,8 +25,10 @@ jobs:
       - run: docker build -t gumshoe .
       - run: '! docker run --rm -e ANTHROPIC_API_KEY=x gumshoe'
       - run: |
-          docker run -d -p 3000:3000 -v books:/data -e ANTHROPIC_API_KEY=x -e ACCESS_CODES=ci:ci-only-code-123 gumshoe
-          curl --retry 10 --retry-connrefused --retry-delay 1 -fsS localhost:3000/healthz
+          docker run -d --name app -p 3000:3000 -v books:/data -e ANTHROPIC_API_KEY=x -e ACCESS_CODES=ci:ci-only-code-123 gumshoe
+          # Wait for the server's own "ready" line; the port accepts connections before that.
+          timeout 30 sh -c 'until docker logs app 2>&1 | grep -q "is running"; do sleep 0.2; done'
+          curl -fsS localhost:3000/healthz
           curl -fsS -c jar -H 'content-type: application/json' -d '{"code":"ci-only-code-123"}' localhost:3000/api/signin
           session=$(awk '/session/ {print $NF}' jar)
           curl -fsS -X PUT -H "cookie: session=$session" -H 'content-type: application/json' -d '{}' localhost:3000/api/library/book
