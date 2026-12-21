@@ -6,7 +6,7 @@ export function anthropic(env) {
   const model = env.MODEL || 'claude-sonnet-5-6';
 
   return {
-    async ask(prompt, { signal } = {}) {
+    async ask(prompt, { signal, onUsage } = {}) {
       let message;
       try {
         // Streamed so a long answer doesn't hit a connection timeout.
@@ -23,6 +23,7 @@ export function anthropic(env) {
       }
       const u = message.usage;
       console.log(`ask ${model}: ${u.input_tokens} in, ${u.output_tokens} out`);
+      onUsage?.({ model, in: u.input_tokens, out: u.output_tokens });
       if (message.stop_reason === 'refusal') throw { code: 'refused' };
       if (message.stop_reason === 'max_tokens') throw { code: 'invalid_json' };
       return message.content.map((b) => (b.type === 'text' ? b.text : '')).join('');

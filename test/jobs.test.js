@@ -78,16 +78,18 @@ function hold(which) {
   return go;
 }
 
-async function boot(dailyCalls = 50) {
+const KEY = 'a-long-key-for-reports-only';
+async function boot(dailyCalls = 50, reportKey = KEY) {
   app = createApp({
     provider: {
-      async ask(prompt, { signal }) {
+      async ask(prompt, { signal, onUsage }) {
         const k = kind(prompt);
         asked.push(k);
         const stopped = new Promise((_, no) =>
           signal.addEventListener('abort', () => no({ code: 'cancelled' })),
         );
         const r = await Promise.race([answer(k), stopped]);
+        onUsage({ model: 'fake', in: 100, out: 10 });
         return typeof r === 'string' ? r : JSON.stringify(r);
       },
     },
@@ -95,6 +97,7 @@ async function boot(dailyCalls = 50) {
     secret: 'test',
     dataDir: dir,
     dailyCalls,
+    reportKey,
   });
   await new Promise((r) => app.listen(0, r));
   url = `http://127.0.0.1:${app.address().port}`;
@@ -216,4 +219,46 @@ test('an old page cannot put back results a newer check replaced', async () => {
   await ended();
   assert.equal((await put(key, old)).status, 409);
   assert.notEqual((await library())[key].run, old.run);
+});
+
+test('the report survives a restart, needs its key, and holds nothing from the book', async () => {
+  const report = (key) =>
+    fetch(url + '/api/report', {
+      headers: { cookie, ...(key && { authorization: `Bearer ${key}` }) },
+    });
+  await call('POST', '/api/check', { chapters: ids });
+  await ended();
+  answer = async () => 'garbled';
+  await call('POST', '/api/check', { chapters: ids });
+  await ended();
+  app.close();
+  await boot();
+  assert.equal((await report()).status, 401);
+  assert.equal((await report('wrong')).status, 401);
+
+  let text = '';
+  await until(async () => {
+    text = await (await report(KEY)).text();
+    return text.split('"type":"run"').length === 3;
+  }, 'both runs to be noted');
+  const r = JSON.parse(text);
+  assert.deepEqual(r.books.ann, { chapters: 2, read: 2, checked: 2, running: false });
+  assert.deepEqual(r.books.ben, { chapters: 0, read: 0, checked: 0, running: false });
+  const { day, ...sum } = r.days[0];
+  assert.match(day, /^\d{4}-\d\d-\d\d$/);
+  assert.deepEqual(sum, { who: 'ann', calls: 5, failed: 1, in: 500, out: 50 });
+  const steps = r.latest.filter((e) => e.type === 'call').map((e) => e.step);
+  assert.deepEqual(steps, ['read', 'sheets', 'check', 'check', 'check']);
+  const runs = r.latest.filter((e) => e.type === 'run').map((e) => [e.state, e.error]);
+  assert.deepEqual(runs, [
+    ['done', undefined],
+    ['failed', 'invalid_json'],
+  ]);
+  assert.doesNotMatch(text, /Mara|boarded|Thirty|Age/);
+
+  for (const off of [undefined, 'short']) {
+    app.close();
+    await boot(50, off ?? '');
+    assert.equal((await report(off)).status, 401);
+  }
 });
