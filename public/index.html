@@ -1,0 +1,406 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Gumshoe</title>
+    <meta
+      name="description"
+      content="A continuity checker for novelists. It points out slips and never rewrites a word."
+    />
+    <meta name="robots" content="noindex" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <link
+      rel="stylesheet"
+      href="https://fonts.googleapis.com/css2?family=Familjen+Grotesk:wght@500;700&family=Literata:opsz,wght@7..72,400;7..72,500&display=swap"
+    />
+    <style>
+      :root {
+        color-scheme: light dark;
+        --bg: light-dark(#fff, #0c1f24);
+        --ink: light-dark(#10292f, #eaf3f2);
+        --soft: light-dark(#4d666c, #a5bdc0);
+        --deep: #0f3b44;
+        --line: light-dark(#d3dfe0, #28454c);
+        --field: light-dark(#eef4f3, #143037);
+        --mark: light-dark(#ffe45c, #ffe45c);
+        --bad: light-dark(#b3261e, #ffb4a8);
+      }
+      :root[data-theme='light'] {
+        color-scheme: light;
+      }
+      :root[data-theme='dark'] {
+        color-scheme: dark;
+      }
+      * {
+        box-sizing: border-box;
+        min-width: 0;
+      }
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--ink);
+        font:
+          500 17px/1.5 'Familjen Grotesk',
+          system-ui,
+          sans-serif;
+        overflow-x: clip;
+        padding-bottom: 110px;
+      }
+      h1,
+      h2,
+      h3,
+      p {
+        margin: 0;
+      }
+      h2 {
+        font-size: 26px;
+        line-height: 1.1;
+      }
+      h3 {
+        font-size: 19px;
+        line-height: 1.25;
+      }
+      button,
+      input,
+      textarea,
+      select {
+        font: inherit;
+        color: inherit;
+      }
+      button {
+        min-height: 46px;
+        padding: 9px 18px;
+        border-radius: 8px;
+        border: 1.5px solid var(--ink);
+        background: none;
+        cursor: pointer;
+      }
+      button.go {
+        background: var(--mark);
+        border-color: var(--mark);
+        color: #10292f;
+        font-weight: 700;
+      }
+      button:disabled {
+        opacity: 0.5;
+        cursor: default;
+      }
+      :focus-visible {
+        outline: 3px solid #2aa6b5;
+        outline-offset: 2px;
+      }
+      textarea,
+      input[type='text'],
+      input[type='password'] {
+        width: 100%;
+        font-size: 16px;
+        background: var(--field);
+        border: 1.5px solid var(--line);
+        border-radius: 8px;
+        padding: 10px 12px;
+      }
+      .wrap {
+        max-width: 860px;
+        margin: auto;
+        padding: 26px 18px;
+      }
+      .soft {
+        color: var(--soft);
+      }
+      [hidden] {
+        display: none !important;
+      }
+      @media (prefers-reduced-motion: reduce) {
+        *,
+        *::before,
+        *::after {
+          animation: none !important;
+          transition: none !important;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <style>
+      header {
+        background: var(--deep);
+        color: #fff;
+      }
+      header .wrap {
+        padding-block: 20px 0;
+      }
+      header h1 {
+        font-size: 32px;
+        line-height: 1.05;
+      }
+      header p {
+        color: #b9d3d6;
+        margin: 4px 0 14px;
+      }
+      nav {
+        display: flex;
+        gap: 4px;
+      }
+      nav button {
+        border: 0;
+        border-radius: 8px 8px 0 0;
+        color: #cfe2e4;
+        padding-inline: 14px;
+        flex: 0 1 auto;
+      }
+      nav button[aria-current='page'] {
+        background: var(--bg);
+        color: var(--ink);
+        font-weight: 700;
+      }
+    </style>
+    <header>
+      <div class="wrap">
+        <h1>Gumshoe</h1>
+        <p id="sub">Catches the slips. Never touches your words.</p>
+        <nav id="nav" hidden>
+          <button data-v="chapters">Chapters</button><button data-v="people">Characters</button
+          ><button data-v="flags">Flags</button>
+        </nav>
+      </div>
+    </header>
+    <style>
+      .row {
+        display: flex;
+        gap: 12px;
+        align-items: center;
+        flex-wrap: wrap;
+      }
+      .stack > * + * {
+        margin-top: 16px;
+      }
+      .drop {
+        border: 2px dashed var(--soft);
+        border-radius: 12px;
+        padding: 30px 18px;
+        text-align: center;
+        background: var(--field);
+      }
+      .drop.over {
+        border-color: var(--ink);
+      }
+      .ch {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) auto;
+        gap: 4px 12px;
+        align-items: center;
+        padding: 14px 0;
+        border-top: 1px solid var(--line);
+      }
+      .ch p {
+        font-size: 15px;
+      }
+      .person {
+        border-top: 1px solid var(--line);
+        padding: 14px 0;
+      }
+      .person summary {
+        cursor: pointer;
+        font-size: 19px;
+        font-weight: 700;
+        min-height: 34px;
+      }
+      .person summary span {
+        display: block;
+        font-size: 15px;
+        font-weight: 500;
+      }
+      .person label {
+        display: block;
+        margin-top: 12px;
+        font-size: 15px;
+      }
+      .person textarea {
+        margin-top: 4px;
+        min-height: 52px;
+        field-sizing: content;
+      }
+      .flag {
+        border-top: 2px solid var(--ink);
+        padding: 18px 0 22px;
+      }
+      .flag > p {
+        margin: 6px 0 12px;
+        max-width: 62ch;
+      }
+      .pair {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
+        gap: 10px;
+        margin-bottom: 14px;
+      }
+      blockquote {
+        margin: 0;
+        background: var(--field);
+        border-radius: 8px;
+        padding: 12px 14px;
+        font:
+          400 17px/1.55 Literata,
+          Georgia,
+          serif;
+      }
+      blockquote b {
+        display: block;
+        font:
+          700 14px/1.4 'Familjen Grotesk',
+          sans-serif;
+        color: var(--soft);
+        margin-bottom: 4px;
+      }
+      mark {
+        background: var(--mark);
+        color: #10292f;
+        padding: 1px 2px;
+      }
+      .kind {
+        font-size: 15px;
+        color: var(--soft);
+      }
+      .typo {
+        display: grid;
+        gap: 2px;
+        padding: 12px 0;
+        border-top: 1px solid var(--line);
+        grid-template-columns: minmax(0, 1fr) auto;
+        align-items: center;
+      }
+      .typo q {
+        font:
+          400 17px/1.5 Literata,
+          Georgia,
+          serif;
+      }
+      .typo small {
+        font-size: 15px;
+        color: var(--soft);
+        grid-column: 1;
+      }
+      .typo button {
+        grid-row: 1/3;
+        grid-column: 2;
+      }
+      #bar {
+        position: fixed;
+        inset: auto 0 0;
+        background: var(--deep);
+        color: #fff;
+        padding: 12px 18px calc(12px + env(safe-area-inset-bottom, 0px));
+      }
+      #bar .row {
+        max-width: 824px;
+        margin: auto;
+        flex-wrap: nowrap;
+      }
+      #bar p {
+        flex: 1;
+      }
+      #bar button {
+        border-color: #fff;
+        color: #fff;
+      }
+      #meter {
+        height: 6px;
+        background: #2b5a64;
+        border-radius: 3px;
+        margin-top: 6px;
+      }
+      #meter i {
+        display: block;
+        height: 6px;
+        border-radius: 3px;
+        background: var(--mark);
+        width: 0;
+        transition: width 0.4s;
+      }
+      .note {
+        background: var(--field);
+        border-radius: 8px;
+        padding: 12px 14px;
+      }
+      .bad {
+        color: var(--bad);
+      }
+      select {
+        min-height: 46px;
+        background: var(--field);
+        border: 1.5px solid var(--line);
+        border-radius: 8px;
+        padding: 0 10px;
+        font-size: 16px;
+        max-width: 100%;
+      }
+    </style>
+    <main class="wrap">
+      <p id="loading">Opening your book…</p>
+      <div id="msg" class="note bad" role="alert" hidden></div>
+      <form id="signin" class="stack" hidden>
+        <h2>Sign in</h2>
+        <label for="code">Your access code</label>
+        <input type="password" id="code" autocomplete="current-password" required /><button
+          class="go"
+        >
+          Open my book
+        </button>
+        <p id="signinMsg" class="bad" role="alert"></p>
+      </form>
+      <section id="chapters" class="stack" hidden>
+        <div id="drop" class="drop stack">
+          <h2>Drop in your book</h2>
+          <p class="soft">
+            A Word file (.docx), whole book or one chapter. Chapters split on their own.
+          </p>
+          <div class="row" style="justify-content: center">
+            <button class="go" id="pick">Choose a file</button
+            ><button id="pasteBtn">Paste a chapter</button>
+          </div>
+        </div>
+        <input
+          type="file"
+          id="file"
+          accept=".docx,.txt"
+          multiple
+          hidden
+          aria-label="Manuscript file"
+        />
+        <div id="pasteBox" class="stack" hidden>
+          <label for="pasteName">Chapter name</label
+          ><input type="text" id="pasteName" placeholder="Chapter 7" /><label for="pasteText"
+            >Chapter text</label
+          ><textarea id="pasteText" rows="8"></textarea
+          ><button class="go" id="pasteAdd">Add this chapter</button>
+        </div>
+        <div id="steps" class="stack"></div>
+        <div id="chList"></div>
+        <div id="noteBox" class="stack">
+          <h3>What should the checker know?</h3>
+          <p class="soft">
+            Twists, secrets, things that look wrong on purpose. It won't flag these.
+          </p>
+          <textarea
+            id="notes"
+            rows="3"
+            placeholder="Two of these people turn out to be the same person."
+          ></textarea>
+        </div>
+      </section>
+      <section id="people" class="stack" hidden></section>
+      <section id="flags" class="stack" hidden></section>
+      <p style="margin-top: 40px"><button id="signout" hidden>Sign out</button></p>
+    </main>
+    <div id="bar" role="status" hidden>
+      <div class="row">
+        <p>
+          <span id="barText"></span><span id="meter" style="display: block"><i></i></span>
+        </p>
+        <button id="stop">Stop</button>
+      </div>
+    </div>
+    <script src="/vendor/mammoth.js"></script>
+    <script type="module" src="app.js"></script>
+  </body>
+</html>

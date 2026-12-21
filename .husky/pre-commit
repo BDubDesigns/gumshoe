@@ -1,0 +1,3 @@
+# Formats staged files with Prettier before each commit (package.json, "lint-staged"), so
+# agents and editors never race to reformat a file mid-session. CI still runs format:check.
+npx lint-staged

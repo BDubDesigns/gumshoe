@@ -1,0 +1,6 @@
+node_modules/
+data/
+.env
+# Manuscripts belong to their authors. Keep them out of a public repo.
+*.docx
+*.doc
