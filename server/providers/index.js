@@ -1,7 +1,8 @@
 import { anthropic } from './anthropic.js';
 
-// Each provider is (env) => ({ ask(prompt, { signal }) -> Promise<string> }), rejecting with {code}:
+// Each provider is (env) => ({ ask(prompt, { signal, onUsage }) -> Promise<string> }), rejecting with {code}:
 // rate_limited, not_configured, refused, invalid_json or upstream_error.
+// It calls onUsage({ model, in, out }) with the tokens spent, even when the answer is no use.
 // To add one, write the file, list it here and set PROVIDER.
 const providers = { anthropic };
 

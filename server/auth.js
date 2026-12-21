@@ -21,6 +21,13 @@ export function parseCodes(text = '') {
   return people;
 }
 
+/** For the owner's tools: checks "Authorization: Bearer <key>". Off unless the key is a long one. */
+export function keyCheck(key = '') {
+  if (key && key.length < 24) console.error('REPORT_KEY is off: it needs 24+ characters');
+  const want = key.length >= 24 && sha(`Bearer ${key}`);
+  return (header = '') => !!want && timingSafeEqual(want, sha(header));
+}
+
 /** Signed cookies: nothing to store, and changing a secret signs everyone out. */
 export function createAuth(codes, secret) {
   const people = parseCodes(codes);
@@ -28,6 +35,7 @@ export function createAuth(codes, secret) {
   const tries = new Map(); // address -> failed attempts in the current window
 
   return {
+    names: [...people.keys()],
     /** Returns a name, null for a wrong code, or 'wait' after too many wrong ones. */
     check(code, address, now = Date.now()) {
       const t = tries.get(address);

@@ -7,7 +7,7 @@ import { isRead, mergeSheets, openBook } from '../public/book.js';
  * closes the tab. One run per person. Work is saved as it finishes; a restart ends the run, and
  * the next one picks up from what was saved.
  */
-export function createJobs(library, ask) {
+export function createJobs(library, ask, note) {
   const jobs = new Map(); // name -> the latest run
 
   // "rev" goes up after each save, so the page knows when to fetch the book again.
@@ -25,7 +25,7 @@ export function createJobs(library, ask) {
 
   async function work(name, job) {
     const { signal } = job.stop;
-    const model = { ask: (prompt) => ask(name, prompt, signal) };
+    const model = { ask: (prompt) => ask(name, prompt, signal, { run: job.id, step: job.step }) };
     const step = (text, n, of) => Object.assign(job, { text, n, of });
     const load = async () => openBook(await library.all(name));
     const save = async (key, value) => {
@@ -41,6 +41,7 @@ export function createJobs(library, ask) {
 
     const todo = all.filter((c) => !isRead(start, c));
     if (todo.length) {
+      job.step = 'read';
       let n = 0;
       step(`Reading ${label(todo)}…`, 0, todo.length);
       await pool(Engine.batches(todo, 20000), async (list) => {
@@ -52,6 +53,7 @@ export function createJobs(library, ask) {
       });
     }
     if (todo.length || !start.sheets.length) {
+      job.step = 'sheets';
       step('Writing character sheets…', 1, 1);
       const fresh = await Engine.makeSheets(model, readings(await load(), all), order);
       // Merged into the book as it is now: the author may have edited it during the wait.
@@ -63,6 +65,7 @@ export function createJobs(library, ask) {
       job.rev++;
     }
     if (!wanted) return;
+    job.step = 'check';
 
     let n = 0;
     step(`Checking ${label(wanted)}…`, 0, wanted.length);
@@ -103,14 +106,29 @@ export function createJobs(library, ask) {
         stop: new AbortController(),
       };
       jobs.set(name, job);
-      work(name, job).then(
-        () => (job.state = 'done'),
-        (e) => {
-          job.state = job.stop.signal.aborted ? 'stopped' : 'failed';
-          job.error = e instanceof Error ? 'failed' : e?.code || 'failed';
-          if (e instanceof Error) console.error(e);
-        },
-      );
+      const began = Date.now();
+      const ended = () =>
+        note({
+          type: 'run',
+          who: name,
+          run: job.id,
+          state: job.state,
+          error: job.error,
+          chapters: chapters?.length ?? 0,
+          ms: Date.now() - began,
+        });
+      work(name, job)
+        .then(
+          () => {
+            job.state = 'done';
+          },
+          (e) => {
+            job.state = job.stop.signal.aborted ? 'stopped' : 'failed';
+            job.error = e instanceof Error ? 'failed' : e?.code || 'failed';
+            if (e instanceof Error) console.error(e);
+          },
+        )
+        .then(ended);
       return view(job);
     },
   };

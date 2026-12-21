@@ -2,11 +2,12 @@ import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { extname, join } from 'node:path';
-import { createAuth } from './auth.js';
+import { createActivity } from './activity.js';
+import { createAuth, keyCheck } from './auth.js';
 import { createJobs } from './jobs.js';
 import { createLibrary } from './library.js';
 import { parseReply } from './parse-json.js';
-import { mergeSheets } from '../public/book.js';
+import { isRead, mergeSheets, openBook } from '../public/book.js';
 
 const PUBLIC = join(import.meta.dirname, '..', 'public');
 const MAMMOTH = createRequire(import.meta.url).resolve('mammoth/mammoth.browser.min.js');
@@ -28,10 +29,13 @@ const HEADERS = {
 };
 const MAX_BODY = 4 * 1024 * 1024;
 
-export function createApp({ provider, codes, secret, dataDir, dailyCalls = 150 }) {
+export function createApp({ provider, codes, secret, dataDir, reportKey, dailyCalls = 150 }) {
   const auth = createAuth(codes, secret);
   const library = createLibrary(dataDir);
-  const jobs = createJobs(library, ask);
+  const activity = createActivity(dataDir);
+  const jobs = createJobs(library, ask, activity.add);
+  const mayReport = keyCheck(reportKey);
+  const started = new Date().toISOString();
   const used = new Map(); // "name day" -> model calls so far; resets if the server restarts
 
   const reply = (res, status, value, extra = {}) => {
@@ -61,13 +65,38 @@ export function createApp({ provider, codes, secret, dataDir, dailyCalls = 150 }
     }
   }
 
-  async function ask(name, prompt, signal) {
+  async function ask(name, prompt, signal, about) {
     if (signal.aborted) throw { code: 'cancelled' };
     const day = `${name} ${new Date().toISOString().slice(0, 10)}`;
     for (const k of used.keys()) if (!k.endsWith(day.slice(-10))) used.delete(k);
     if ((used.get(day) ?? 0) >= dailyCalls) throw { code: 'daily_limit' };
     used.set(day, (used.get(day) ?? 0) + 1);
-    return parseReply(await provider.ask(prompt, { signal }));
+    const entry = { type: 'call', who: name, ...about };
+    const began = Date.now();
+    try {
+      const onUsage = (u) => Object.assign(entry, u);
+      return parseReply(await provider.ask(prompt, { signal, onUsage }));
+    } catch (e) {
+      entry.error = typeof e?.code === 'string' ? e.code : 'failed';
+      throw e;
+    } finally {
+      await activity.add({ ...entry, ms: Date.now() - began });
+    }
+  }
+
+  // How things are going, in numbers. Nothing from the books, not even a title.
+  async function report() {
+    const books = {};
+    for (const name of auth.names) {
+      const book = openBook(await library.all(name));
+      books[name] = {
+        chapters: book.chapters.length,
+        read: book.chapters.filter((c) => isRead(book, c)).length,
+        checked: book.chapters.filter((c) => book.results[c.id]?.hash === c.hash).length,
+        running: jobs.status(name)?.state === 'running',
+      };
+    }
+    return { started, books, ...(await activity.summary()) };
   }
 
   // The page may be holding a copy from before a run's latest save. Its edits still count, but
@@ -111,6 +140,11 @@ export function createApp({ provider, codes, secret, dataDir, dailyCalls = 150 }
       if (r.wait) return reply(res, 429, { error: 'wait' });
       if (!r.name) return reply(res, 401, { error: 'wrong_code' });
       return reply(res, 200, { name: r.name }, { 'set-cookie': auth.cookie(r.name) });
+    }
+
+    if (route === 'GET /api/report') {
+      if (!mayReport(req.headers.authorization)) return reply(res, 401, { error: 'no_key' });
+      return reply(res, 200, await report());
     }
 
     const name = auth.who(req.headers.cookie);

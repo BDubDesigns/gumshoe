@@ -31,13 +31,14 @@ cp .env.example .env   # add your API key and an access code
 npm run dev            # http://localhost:3000
 ```
 
-| Setting             | What it does                                                                |
-| ------------------- | --------------------------------------------------------------------------- |
-| `ANTHROPIC_API_KEY` | Required. Stays on the server.                                              |
-| `ACCESS_CODES`      | Required. `name:code,name:code`, 12+ characters each. One library per name. |
-| `MODEL`             | Default `claude-sonnet-5-6`                                                 |
-| `DAILY_CALLS`       | Model calls per person per day. Default 150. The count resets on a restart. |
-| `DATA_DIR`          | Where books are saved. `/data` in Docker.                                   |
+| Setting             | What it does                                                                                                                               |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| `ANTHROPIC_API_KEY` | Required. Stays on the server.                                                                                                             |
+| `ACCESS_CODES`      | Required. `name:code,name:code`, 12+ characters each. One library per name.                                                                |
+| `MODEL`             | Default `claude-sonnet-5-6`                                                                                                                |
+| `DAILY_CALLS`       | Model calls per person per day. Default 150. The count resets on a restart.                                                                |
+| `REPORT_KEY`        | Optional, 24+ characters. Turns on `GET /api/report` for `Authorization: Bearer <key>`: tokens, runs and progress, nothing from the books. |
+| `DATA_DIR`          | Where books are saved. `/data` in Docker.                                                                                                  |
 
 ## Deploy on Coolify
 
@@ -49,6 +50,7 @@ Dockerfile build, port 3000, health check off (the image has no curl; `/healthz`
 - `public/app.js`: the page.
 - `server/jobs.js`: runs a check from start to finish, one at a time per person.
 - `server/providers/`: one file per AI provider. Add one there to use another.
+- `server/activity.js`: token counts and run results, kept in `DATA_DIR` across deploys.
 - `server/library.js`: saved books, one folder per person.
 
 Chapters are sent to the AI provider to be checked. Don't commit manuscripts: `.gitignore` blocks Word files.
