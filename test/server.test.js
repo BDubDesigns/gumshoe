@@ -16,7 +16,6 @@ before(async () => {
     secret: 'test',
     dataDir: dir,
     dailyCalls: 3,
-    beat: 5,
   });
   await new Promise((r) => app.listen(0, r));
   url = `http://127.0.0.1:${app.address().port}`;
@@ -35,15 +34,6 @@ const signIn = async (code, extra = {}) => {
   });
   return { status: r.status, cookie: r.headers.get('set-cookie')?.split(';')[0] };
 };
-const ask = async (cookie, prompt = 'hi') =>
-  (
-    await fetch(url + '/api/ask', {
-      method: 'POST',
-      headers: { ...json, cookie },
-      body: JSON.stringify({ prompt }),
-    })
-  ).json();
-
 test('refuses to start without strong access codes', () => {
   assert.throws(() => parseCodes(''));
   assert.throws(() => parseCodes('ann:short'));
@@ -57,7 +47,9 @@ test('nothing works signed out or with a forged cookie', async () => {
     for (const [m, p] of [
       ['GET', '/api/me'],
       ['GET', '/api/library'],
-      ['POST', '/api/ask'],
+      ['GET', '/api/check'],
+      ['POST', '/api/check'],
+      ['POST', '/api/check/stop'],
       ['PUT', '/api/library/book'],
     ])
       assert.equal((await fetch(url + p, { method: m, headers: { cookie: c } })).status, 401);
@@ -86,21 +78,8 @@ test('each person only sees their own book', async () => {
   assert.deepEqual(await all(ben), {});
 });
 
-test('answers, survives slow replies, passes errors on and stops at the daily limit', async () => {
-  const { cookie } = await signIn('second-long-code');
-  answer = () => new Promise((r) => setTimeout(r, 40, 'Here:\n```json\n{"ok":1}\n```'));
-  assert.deepEqual(await ask(cookie), { value: { ok: 1 } });
-  answer = async () => {
-    throw { code: 'rate_limited' };
-  };
-  assert.deepEqual(await ask(cookie), { error: 'rate_limited' });
-  answer = async () => 'no json here';
-  assert.deepEqual(await ask(cookie), { error: 'invalid_json' });
-  assert.deepEqual(await ask(cookie), { error: 'daily_limit' });
-});
-
 test('serves the page and nothing outside it', async () => {
-  for (const p of ['/', '/app.js', '/vendor/mammoth.js', '/healthz'])
+  for (const p of ['/', '/app.js', '/book.js', '/checker.js', '/vendor/mammoth.js', '/healthz'])
     assert.equal((await fetch(url + p)).status, 200);
   for (const p of ['/package.json', '/.env', '/..%2f.env', '/server/index.js'])
     assert.equal((await fetch(url + p)).status, 404);
