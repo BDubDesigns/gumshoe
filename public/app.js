@@ -1,7 +1,8 @@
-// The page: state, buttons and drawing. Checking lives in engine.js.
+// The page: state, buttons and drawing. Checks run on the server; this follows along.
 import * as Engine from './engine.js';
 import { whoAmI, signIn, signOut } from './session.js';
-import { serverModel } from './model.js';
+import * as Book from './book.js';
+import { checker } from './checker.js';
 import { openStore } from './store.js';
 
 const $ = (id) => document.getElementById(id);
@@ -39,32 +40,36 @@ const SAY = {
   refused: "Claude declined to read this part. What's finished is saved.",
   invalid_json: "Claude's answer came back garbled. Press the button again to retry that part.",
 };
-let model = serverModel,
-  store = null,
-  job = null,
+const INTERRUPTED =
+  "Something interrupted the check. What's finished is saved. Press the button to carry on.";
+let store = null,
+  job = null, // the run being followed, if any
+  seen = '', // the last save from a run that this page has loaded
+  edits = 0,
   view = 'chapters',
   filter = '';
 // chapters: ordered; readings, results: by chapter id
-const S = { chapters: [], readings: {}, results: {}, sheets: [], notes: '', settled: [] };
+const S = Book.openBook({});
 
 const nameOf = (id) => S.chapters.find((c) => c.id === id)?.name || id;
-const isRead = (c) => S.readings[c.id]?.hash === c.hash;
+const isRead = (c) => Book.isRead(S, c);
 const isChecked = (c) => S.results[c.id]?.hash === c.hash;
-const readings = () => S.chapters.filter(isRead).map((c) => S.readings[c.id]);
 const open = (r) => ({
   flags: (r?.flags || []).filter((f) => !f.done),
   typos: (r?.typos || []).filter((t) => !t.done),
 });
+const save = (k, v) => {
+  edits++;
+  return store.set(k, v).catch(saveFailed);
+};
 const saveBook = () =>
-  store
-    .set('book', {
-      order: S.chapters.map((c) => c.id),
-      notes: S.notes,
-      settled: S.settled,
-      sheets: S.sheets,
-    })
-    .catch(saveFailed);
-const save = (k, v) => store.set(k, v).catch(saveFailed);
+  save('book', {
+    order: S.chapters.map((c) => c.id),
+    notes: S.notes,
+    settled: S.settled,
+    sheets: S.sheets,
+    cast: S.cast,
+  });
 const saveFailed = () => say("Couldn't save just now. Keep this page open and try again.");
 function say(t) {
   $('msg').textContent = t || '';
@@ -144,111 +149,92 @@ const step = (text, n, of) => {
   $('barText').textContent = text;
   $('meter').firstElementChild.style.width = Math.round((100 * n) / Math.max(1, of)) + '%';
 };
-async function run(work) {
+let line = Promise.resolve(), // starting and following take turns, so neither sees the other half done
+  timer = 0;
+const inLine = (fn) => (line = line.then(fn).catch(console.error));
+
+// chapters: ids to check, or null to only write the character sheets
+function run(chapters) {
   if (job || !S.chapters.length) return;
-  job = new AbortController();
+  job = { state: 'starting' };
   say('');
   $('bar').hidden = false;
   step('Starting…', 0, 1);
   draw();
-  try {
-    await work({ signal: job.signal });
-  } catch (e) {
-    if (e?.code !== 'cancelled') {
-      console.error(e);
-      say(
-        SAY[e?.code] ||
-          "Something interrupted the check. What's finished is saved. Press the button to carry on.",
-      );
+  inLine(async () => {
+    try {
+      await store.flush(); // the server checks what's saved, so everything has to be there
+    } catch {
+      return finish("Couldn't save your book, so the check didn't start. Try again in a moment.");
     }
-  }
+    try {
+      job = await checker.start(chapters);
+      draw();
+      await follow(job);
+    } catch (e) {
+      finish(SAY[e?.code] || "Couldn't reach the site. Check your connection and try again.");
+    }
+  });
+}
+function finish(message) {
   job = null;
   $('bar').hidden = true;
   draw();
+  if (message) say(message);
 }
-// Two at a time. The first failure stops the rest; finished parts are already saved.
-async function pool(items, fn) {
-  let i = 0,
-    err = null;
-  const lane = async () => {
-    while (i < items.length && !err) {
-      const x = items[i++];
-      try {
-        await fn(x);
-      } catch (e) {
-        err ||= e;
-      }
+const update = () =>
+  inLine(async () => {
+    try {
+      await follow(await checker.status());
+    } catch (e) {
+      if (e?.code === 'signed_out') return finish(SAY.signed_out);
+      if (!job) return;
+      $('barText').textContent = 'Reconnecting. The check is still going…';
+      again();
     }
-  };
-  await Promise.all([lane(), lane()]);
-  if (err) throw err;
-}
-async function readAll(o) {
-  const todo = S.chapters.filter((c) => !isRead(c)),
-    order = S.chapters.map((c) => c.id);
-  let n = 0;
-  if (todo.length) {
-    step(
-      `Reading ${todo.length === 1 ? todo[0].name : todo.length + ' chapters'}…`,
-      0,
-      todo.length,
-    );
-    await pool(Engine.batches(todo, 20000), async (list) => {
-      const got = await Engine.read(model, list, order, S.notes, o);
-      for (const r of got) {
-        S.readings[r.id] = r;
-        save('rd-' + r.id, r);
-      }
-      n += list.length;
-      step(`Read ${n} of ${todo.length} chapters…`, n, todo.length);
-      draw();
-      if (got.length < list.length) throw { code: 'invalid_json' };
-    });
-  }
-  if (todo.length || !S.sheets.length) {
-    step('Writing character sheets…', 1, 1);
-    const fresh = await Engine.makeSheets(model, readings(), order, o),
-      same = (a) => (b) => a.name.toLowerCase() === b.name.toLowerCase();
-    // Anything the author edited, added or removed stays the way they left it.
-    const kept = S.sheets.filter((s) => s.edited);
-    S.sheets = [
-      ...fresh.map((f) => kept.find(same(f)) || f),
-      ...kept.filter((k) => !fresh.some(same(k))),
-    ];
-    saveBook();
-  }
-}
-async function checkThese(chs, o) {
-  await readAll(o);
-  let n = 0;
-  step(`Checking ${chs.length === 1 ? chs[0].name : chs.length + ' chapters'}…`, 0, chs.length);
-  await pool(Engine.batches(chs, 36000), async (list) => {
-    const r = await Engine.check(
-      model,
-      list,
-      S.chapters,
-      readings(),
-      S.sheets.filter((s) => !s.gone),
-      S.notes,
-      S.settled,
-      o,
-    );
-    const settled = new Set(S.settled.map((s) => s.id));
-    for (const c of list) {
-      S.results[c.id] = {
-        hash: c.hash,
-        flags: r.flags.filter((f) => f.a.ch === c.id && !settled.has(f.id)),
-        typos: r.typos.filter((t) => t.ch === c.id),
-        dropped: r.dropped,
-      };
-      save('fl-' + c.id, S.results[c.id]);
-    }
-    n += list.length;
-    step(`Checked ${n} of ${chs.length} chapters…`, n, chs.length);
-    draw();
   });
-  filter = chs.length === 1 ? chs[0].id : '';
-  show('flags');
+const again = () => {
+  clearTimeout(timer);
+  timer = setTimeout(update, 2000);
+};
+async function follow(now) {
+  const mark = now ? `${now.id} ${now.rev}` : seen;
+  const changed = mark !== seen;
+  const fresh = !changed || (await reload());
+  if (fresh) seen = mark;
+  if (job?.state === 'starting') return; // this status is from before the button was pressed
+  if (now?.state === 'running') {
+    const joined = !job;
+    job = now;
+    $('bar').hidden = false;
+    step(now.text, now.n, now.of);
+    if (joined || (changed && fresh)) draw(); // not every time: drawing closes whatever is open
+    return again();
+  }
+  if (!fresh) return again();
+  if (!job) return changed && draw();
+  if (!now) return finish(INTERRUPTED); // the server restarted
+  finish(now.state === 'failed' && (SAY[now.error] || INTERRUPTED));
+  if (now.state === 'done' && now.chapters) {
+    filter = now.chapters.length === 1 ? now.chapters[0] : '';
+    show('flags');
+  }
+}
+// Loads what the run saved. Resolves to false when it has to wait for the author's own changes.
+const typing = () =>
+  $('people').contains(document.activeElement) && document.activeElement.tagName === 'TEXTAREA';
+async function reload() {
+  if (typing()) return false;
+  try {
+    await store.flush();
+    const before = edits,
+      docs = await store.all();
+    if (edits !== before || typing()) return false;
+    Object.assign(S, Book.openBook(docs));
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 // ---------- drawing ----------
@@ -293,7 +279,7 @@ function drawChapters() {
                   : left.length
                     ? `Check the ${left.length} left`
                     : 'Check it all again',
-                () => run((o) => checkThese(left.length ? left : S.chapters, o)),
+                () => run((left.length ? left : S.chapters).map((c) => c.id)),
                 'go',
               ),
               { disabled: !!job },
@@ -329,7 +315,7 @@ function drawChapters() {
               show('flags');
             })
           : Object.assign(
-              btn('Check', () => run((o) => checkThese([c], o))),
+              btn('Check', () => run([c.id])),
               { disabled: !!job, ariaLabel: `Check ${c.name}` },
             ),
       );
@@ -337,8 +323,7 @@ function drawChapters() {
   );
 }
 function drawPeople() {
-  if ($('people').contains(document.activeElement) && document.activeElement.tagName === 'TEXTAREA')
-    return;
+  if (typing()) return;
   const list = S.sheets.filter((s) => !s.gone),
     unread = S.chapters.some((c) => !isRead(c));
   $('people').replaceChildren(
@@ -356,7 +341,7 @@ function drawPeople() {
       { className: 'row' },
       S.chapters.length && (unread || !list.length)
         ? Object.assign(
-            btn('Write the character sheets', () => run(readAll), 'go'),
+            btn('Write the character sheets', () => run(null), 'go'),
             { disabled: !!job },
           )
         : null,
@@ -601,7 +586,14 @@ $('notes').onchange = (e) => {
   S.notes = e.target.value.trim();
   saveBook();
 };
-$('stop').onclick = () => job?.abort();
+$('stop').onclick = () => {
+  $('barText').textContent = 'Stopping…';
+  inLine(() => checker.stop().catch(() => {}));
+  update();
+};
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && store) update();
+});
 $('signin').onsubmit = async (e) => {
   e.preventDefault();
   $('signinMsg').textContent = '';
@@ -628,23 +620,11 @@ async function start() {
   if (!me) return $('code').focus();
   store = openStore();
   try {
-    const d = await store.all(),
-      b = d.book || {};
-    const ids = Object.keys(d)
-        .filter((k) => k.startsWith('ch-'))
-        .map((k) => k.slice(3)),
-      order = b.order || [];
-    S.chapters = [
-      ...order.filter((i) => ids.includes(i)),
-      ...ids.filter((i) => !order.includes(i)),
-    ].map((i) => d['ch-' + i]);
-    for (const c of S.chapters) {
-      if (d['rd-' + c.id]) S.readings[c.id] = d['rd-' + c.id];
-      if (d['fl-' + c.id]) S.results[c.id] = d['fl-' + c.id];
-    }
-    S.sheets = b.sheets || [];
-    S.settled = b.settled || [];
-    S.notes = b.notes || '';
+    // Status first: anything saved after it shows up as a new rev and gets loaded then.
+    const now = await checker.status();
+    Object.assign(S, Book.openBook(await store.all()));
+    if (now) seen = `${now.id} ${now.rev}`;
+    if (now?.state === 'failed') say(SAY[now.error] || INTERRUPTED);
     $('notes').value = S.notes;
   } catch {
     // Never start on top of a book that failed to load: a save would replace it.
@@ -652,5 +632,6 @@ async function start() {
     return say("Couldn't open your saved book. Check your connection and reload the page.");
   }
   draw();
+  update();
 }
 start();

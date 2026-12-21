@@ -3,12 +3,22 @@ import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { extname, join } from 'node:path';
 import { createAuth } from './auth.js';
+import { createJobs } from './jobs.js';
 import { createLibrary } from './library.js';
 import { parseReply } from './parse-json.js';
+import { mergeSheets } from '../public/book.js';
 
 const PUBLIC = join(import.meta.dirname, '..', 'public');
 const MAMMOTH = createRequire(import.meta.url).resolve('mammoth/mammoth.browser.min.js');
-const FILES = ['index.html', 'app.js', 'engine.js', 'model.js', 'session.js', 'store.js'];
+const FILES = [
+  'index.html',
+  'app.js',
+  'book.js',
+  'checker.js',
+  'engine.js',
+  'session.js',
+  'store.js',
+];
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8' };
 const HEADERS = {
   'x-content-type-options': 'nosniff',
@@ -18,9 +28,10 @@ const HEADERS = {
 };
 const MAX_BODY = 4 * 1024 * 1024;
 
-export function createApp({ provider, codes, secret, dataDir, dailyCalls = 150, beat = 15000 }) {
+export function createApp({ provider, codes, secret, dataDir, dailyCalls = 150 }) {
   const auth = createAuth(codes, secret);
   const library = createLibrary(dataDir);
+  const jobs = createJobs(library, ask);
   const used = new Map(); // "name day" -> model calls so far; resets if the server restarts
 
   const reply = (res, status, value, extra = {}) => {
@@ -50,34 +61,27 @@ export function createApp({ provider, codes, secret, dataDir, dailyCalls = 150, 
     }
   }
 
-  async function ask(req, res, name) {
-    const { prompt } = await body(req);
-    if (typeof prompt !== 'string' || !prompt) throw { status: 400 };
+  async function ask(name, prompt, signal) {
+    if (signal.aborted) throw { code: 'cancelled' };
     const day = `${name} ${new Date().toISOString().slice(0, 10)}`;
     for (const k of used.keys()) if (!k.endsWith(day.slice(-10))) used.delete(k);
-    if ((used.get(day) ?? 0) >= dailyCalls) return reply(res, 200, { error: 'daily_limit' });
+    if ((used.get(day) ?? 0) >= dailyCalls) throw { code: 'daily_limit' };
     used.set(day, (used.get(day) ?? 0) + 1);
-
-    const stop = new AbortController();
-    res.on('close', () => stop.abort());
-    // An answer can take minutes. A space now and then keeps proxies from hanging up, and JSON
-    // ignores leading spaces. The status is already sent by then, so failures travel in the body.
-    res.writeHead(200, {
-      ...HEADERS,
-      'content-type': 'application/json',
-      'cache-control': 'no-store',
-    });
-    res.write(' ');
-    const timer = setInterval(() => res.write(' '), beat);
-    try {
-      const value = parseReply(await provider.ask(prompt, { signal: stop.signal }));
-      res.end(JSON.stringify({ value }));
-    } catch (e) {
-      res.end(JSON.stringify({ error: typeof e?.code === 'string' ? e.code : 'upstream_error' }));
-    } finally {
-      clearInterval(timer);
-    }
+    return parseReply(await provider.ask(prompt, { signal }));
   }
+
+  // The page may be holding a copy from before a run's latest save. Its edits still count, but
+  // they mustn't bring the old version back.
+  const fromPage = (key, sent) => (saved) => {
+    if (key.startsWith('fl-') && saved && saved.run !== sent?.run) throw { status: 409 };
+    if (key === 'book' && saved?.cast && saved.cast !== sent?.cast)
+      return {
+        ...sent,
+        sheets: mergeSheets(saved.sheets || [], sent?.sheets || []),
+        cast: saved.cast,
+      };
+    return sent;
+  };
 
   async function handle(req, res) {
     const path = new URL(req.url, 'http://x').pathname;
@@ -113,12 +117,21 @@ export function createApp({ provider, codes, secret, dataDir, dailyCalls = 150, 
     if (!name) return reply(res, 401, { error: 'signed_out' });
     if (route === 'GET /api/me') return reply(res, 200, { name });
     if (route === 'POST /api/signout') return reply(res, 200, {}, { 'set-cookie': auth.clear });
-    if (route === 'POST /api/ask') return ask(req, res, name);
+    if (route === 'GET /api/check') return reply(res, 200, jobs.status(name));
+    if (route === 'POST /api/check') {
+      const { chapters = null } = await body(req);
+      if (chapters !== null && !(Array.isArray(chapters) && chapters.length)) throw { status: 400 };
+      return reply(res, 200, jobs.start(name, chapters));
+    }
+    if (route === 'POST /api/check/stop') {
+      jobs.stop(name);
+      return reply(res, 200, jobs.status(name));
+    }
     if (route === 'GET /api/library') return reply(res, 200, await library.all(name));
     const key = path.match(/^\/api\/library\/([^/]+)$/)?.[1];
     if (key && req.method === 'PUT') {
       if (!library.validKey(key)) throw { status: 400 };
-      await library.set(name, key, await body(req));
+      await library.update(name, key, fromPage(key, await body(req)));
       return reply(res, 200, {});
     }
     return reply(res, 404, { error: 'not_found' });

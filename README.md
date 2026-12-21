@@ -19,6 +19,8 @@ Every flag quotes both passages, and the author decides: "I'll fix it" or "I mea
 
 Edited chapters are the only ones read again.
 
+Checks run on the server, so you can switch apps, lock the phone or close the page. A restart or deploy ends a check that's under way; what's finished is saved, and pressing the button carries on.
+
 ## Run it
 
 Needs Node 26.
@@ -45,6 +47,7 @@ Dockerfile build, port 3000, health check off (the image has no curl; `/healthz`
 
 - `public/engine.js`: the checker. No page or model code.
 - `public/app.js`: the page.
+- `server/jobs.js`: runs a check from start to finish, one at a time per person.
 - `server/providers/`: one file per AI provider. Add one there to use another.
 - `server/library.js`: saved books, one folder per person.
 
