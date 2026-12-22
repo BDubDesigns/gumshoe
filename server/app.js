@@ -29,7 +29,15 @@ const HEADERS = {
 };
 const MAX_BODY = 4 * 1024 * 1024;
 
-export function createApp({ provider, codes, secret, dataDir, reportKey, dailyCalls = 150 }) {
+export function createApp({
+  provider,
+  codes,
+  secret,
+  dataDir,
+  reportKey,
+  reportBook,
+  dailyCalls = 150,
+}) {
   const auth = createAuth(codes, secret);
   const library = createLibrary(dataDir);
   const activity = createActivity(dataDir);
@@ -145,6 +153,12 @@ export function createApp({ provider, codes, secret, dataDir, reportKey, dailyCa
     if (route === 'GET /api/report') {
       if (!mayReport(req.headers.authorization)) return reply(res, 401, { error: 'no_key' });
       return reply(res, 200, await report());
+    }
+    // One person's saved book, to read only. Whose is a setting, never part of the request.
+    if (route === 'GET /api/report/book') {
+      if (!mayReport(req.headers.authorization)) return reply(res, 401, { error: 'no_key' });
+      if (!auth.names.includes(reportBook)) return reply(res, 404, { error: 'not_shared' });
+      return reply(res, 200, await library.all(reportBook));
     }
 
     const name = auth.who(req.headers.cookie);
