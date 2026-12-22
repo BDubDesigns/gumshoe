@@ -79,7 +79,7 @@ function hold(which) {
 }
 
 const KEY = 'a-long-key-for-reports-only';
-async function boot(dailyCalls = 50, reportKey = KEY) {
+async function boot(dailyCalls = 50, reportKey = KEY, reportBook) {
   app = createApp({
     provider: {
       async ask(prompt, { signal, onUsage }) {
@@ -98,6 +98,7 @@ async function boot(dailyCalls = 50, reportKey = KEY) {
     dataDir: dir,
     dailyCalls,
     reportKey,
+    reportBook,
   });
   await new Promise((r) => app.listen(0, r));
   url = `http://127.0.0.1:${app.address().port}`;
@@ -261,4 +262,28 @@ test('the report survives a restart, needs its key, and holds nothing from the b
     await boot(50, off ?? '');
     assert.equal((await report(off)).status, 401);
   }
+});
+
+test('the report key reads only the one book it was given, and changes nothing', async () => {
+  const go = (path, { method = 'GET', key = KEY, body } = {}) =>
+    fetch(url + path, { method, body, headers: { ...json, authorization: `Bearer ${key}` } });
+  assert.equal((await go('/api/report/book')).status, 404); // not shared unless set
+  const ben = await signIn('second-long-code');
+  await call('PUT', '/api/library/ch-secret', { paras: ['Private to Ben.'] }, ben);
+
+  app.close();
+  await boot(50, KEY, 'nobody');
+  assert.equal((await go('/api/report/book')).status, 404);
+  app.close();
+  await boot(50, KEY, 'ann');
+  assert.equal((await go('/api/report/book', { key: 'wrong' })).status, 401);
+  for (const path of ['/api/report/book', '/api/report/book?name=ben']) {
+    const text = await (await go(path)).text();
+    assert.deepEqual(JSON.parse(text)['ch-' + ids[0]], CHAPTERS[0]);
+    assert.doesNotMatch(text, /Private to Ben/);
+  }
+  assert.equal((await go('/api/report/book/ben')).status, 401);
+  assert.equal((await go('/api/library')).status, 401);
+  assert.equal((await go('/api/library/book', { method: 'PUT', body: '{}' })).status, 401);
+  assert.equal((await go('/api/check', { method: 'POST', body: '{}' })).status, 401);
 });

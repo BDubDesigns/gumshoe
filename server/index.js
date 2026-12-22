@@ -11,6 +11,7 @@ try {
     secret: createHash('sha256').update(`${env.ACCESS_CODES}|${env.ANTHROPIC_API_KEY}`).digest(),
     dataDir: env.DATA_DIR || './data',
     reportKey: env.REPORT_KEY,
+    reportBook: env.REPORT_BOOK,
     dailyCalls: Number(env.DAILY_CALLS) || 150,
   });
   app.listen(Number(env.PORT) || 3000, () => console.log('Gumshoe is running'));

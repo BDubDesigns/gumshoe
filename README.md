@@ -38,6 +38,7 @@ npm run dev            # http://localhost:3000
 | `MODEL`             | Default `claude-sonnet-5-6`                                                                                                                |
 | `DAILY_CALLS`       | Model calls per person per day. Default 150. The count resets on a restart.                                                                |
 | `REPORT_KEY`        | Optional, 24+ characters. Turns on `GET /api/report` for `Authorization: Bearer <key>`: tokens, runs and progress, nothing from the books. |
+| `REPORT_BOOK`       | Optional. One name from `ACCESS_CODES`. Lets `REPORT_KEY` also read that person's whole book, and only theirs, at `GET /api/report/book`.  |
 | `DATA_DIR`          | Where books are saved. `/data` in Docker.                                                                                                  |
 
 ## Deploy on Coolify
